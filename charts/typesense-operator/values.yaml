@@ -42,3 +42,5 @@ serviceAccount:
   automount: true
   create: true
   name: ""
+# Leave empty to watch all namespaces.
+watchNamespaces: []

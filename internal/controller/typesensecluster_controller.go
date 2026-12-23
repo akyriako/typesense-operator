@@ -47,6 +47,9 @@ type TypesenseClusterReconciler struct {
 	ClientSet       *kubernetes.Clientset
 	Configuration   *rest.Config
 	InCluster       bool
+
+	// WatchNamespaces limits the reconciler to these namespaces; empty means all namespaces.
+	WatchNamespaces []string
 }
 
 type TypesenseClusterReconciliationPhase struct {

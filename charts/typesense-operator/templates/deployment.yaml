@@ -21,7 +21,7 @@ spec:
     spec:
       affinity: {{- toYaml .Values.controllerManager.affinity | nindent 8 }}
       containers:
-      - args: {{- toYaml .Values.controllerManager.manager.args | nindent 8 }}
+      - args: {{- include "typesense-operator.managerArgs" . | nindent 8 }}
         command:
         - /manager
         env:

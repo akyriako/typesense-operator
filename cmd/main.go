@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/akyriako/typesense-operator/internal/version"
 	"go.uber.org/zap/zapcore"
@@ -43,8 +45,10 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
@@ -79,6 +83,7 @@ func main() {
 	var probeAddr string
 	var secureMetrics bool
 	var enableHTTP2 bool
+	var watchNamespacesValue string
 	var tlsOpts []func(*tls.Config)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
@@ -97,6 +102,8 @@ func main() {
 	flag.StringVar(&metricsCertKey, "metrics-cert-key", "tls.key", "The name of the metrics server key file.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
+	flag.StringVar(&watchNamespacesValue, "watch-namespaces", "",
+		"Comma-separated list of namespaces to watch. Leave empty to watch all namespaces.")
 
 	opts := zap.Options{
 		Development:     true,
@@ -108,6 +115,20 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	watchNamespaces, err := parseWatchNamespaces(watchNamespacesValue)
+	if err != nil {
+		setupLog.Error(err, "invalid flag", "flag", "watch-namespaces")
+		os.Exit(1)
+	}
+
+	defaultNamespaces := make(map[string]cache.Config, len(watchNamespaces))
+	for _, namespace := range watchNamespaces {
+		defaultNamespaces[namespace] = cache.Config{}
+	}
+	if len(watchNamespaces) > 0 {
+		setupLog.Info("watching selected namespaces only", "namespaces", watchNamespaces)
+	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -204,6 +225,7 @@ func main() {
 	kubeConfig := ctrl.GetConfigOrDie()
 	mgr, err := ctrl.NewManager(kubeConfig, ctrl.Options{
 		Scheme:                 scheme,
+		Cache:                  cache.Options{DefaultNamespaces: defaultNamespaces},
 		Metrics:                metricsServerOptions,
 		WebhookServer:          webhookServer,
 		HealthProbeBindAddress: probeAddr,
@@ -245,6 +267,7 @@ func main() {
 		DiscoveryClient: clientSet.DiscoveryClient,
 		Configuration:   mgr.GetConfig(),
 		InCluster:       isInCluster(),
+		WatchNamespaces: watchNamespaces,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "TypesenseCluster")
 		os.Exit(1)
@@ -296,4 +319,24 @@ func isInCluster() bool {
 	}
 
 	return inCluster
+}
+
+// parseWatchNamespaces returns the sorted, unique namespaces in a comma-separated list.
+// Only an empty value means all namespaces; a blank entry is an error.
+func parseWatchNamespaces(value string) ([]string, error) {
+	if value == "" {
+		return nil, nil
+	}
+
+	var namespaces []string
+	for entry := range strings.SplitSeq(value, ",") {
+		namespace := strings.TrimSpace(entry)
+		if problems := validation.IsDNS1123Label(namespace); len(problems) > 0 {
+			return nil, fmt.Errorf("invalid namespace %q: %s", namespace, strings.Join(problems, "; "))
+		}
+		namespaces = append(namespaces, namespace)
+	}
+
+	slices.Sort(namespaces)
+	return slices.Compact(namespaces), nil
 }
