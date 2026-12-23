@@ -60,3 +60,14 @@ Create the name of the service account to use
 {{- default "default" .Values.serviceAccount.name }}
 {{- end }}
 {{- end }}
+
+{{/*
+Manager arguments, including the namespaces to watch
+*/}}
+{{- define "typesense-operator.managerArgs" -}}
+{{- $args := .Values.controllerManager.manager.args }}
+{{- with .Values.watchNamespaces }}
+{{- $args = append $args (printf "--watch-namespaces=%s" (join "," .)) }}
+{{- end }}
+{{- toYaml $args }}
+{{- end }}

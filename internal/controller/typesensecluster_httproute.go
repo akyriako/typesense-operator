@@ -2,8 +2,10 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	tsv1alpha1 "github.com/akyriako/typesense-operator/api/v1alpha1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -20,6 +22,8 @@ const (
 	minimumSupportedVersionForGateway = "1.26.0"
 	gatewayApiGroup                   = "gateway.networking.k8s.io"
 )
+
+var errNamespaceNotWatched = errors.New("namespace is not watched by the operator")
 
 func (r *TypesenseClusterReconciler) ReconcileHttpRoute(ctx context.Context, ts *tsv1alpha1.TypesenseCluster) (err error) {
 	if supported, ver, err := r.IsFeatureSupported(minimumSupportedVersionForGateway); !supported || err != nil {
@@ -343,6 +347,11 @@ func (r *TypesenseClusterReconciler) getGatewayParentRef(spec tsv1alpha1.HttpRou
 }
 
 func (r *TypesenseClusterReconciler) createReferenceGrant(ctx context.Context, spec tsv1alpha1.HttpRouteSpec, ts *tsv1alpha1.TypesenseCluster) (*gatewayv1beta1.ReferenceGrant, error) {
+	gatewayNamespace := string(*spec.ParentRef.Namespace)
+	if !r.watchesNamespace(gatewayNamespace) {
+		return nil, fmt.Errorf("failed to create reference grant in gateway namespace %q: %w", gatewayNamespace, errNamespaceNotWatched)
+	}
+
 	parentRefName := gatewayv1beta1.ObjectName(spec.ParentRef.Name)
 	referenceGrant := &gatewayv1beta1.ReferenceGrant{
 		ObjectMeta: getReferenceGrantObjectMeta(ts, spec),
@@ -408,6 +417,13 @@ func (r *TypesenseClusterReconciler) deleteOrphanedReferenceGrants(ctx context.C
 	}
 
 	for _, rg := range referenceGrants.Items {
+		// The owning cluster is not listed when its namespace is outside the watched ones.
+		if !slices.ContainsFunc(rg.Spec.From, func(from gatewayv1beta1.ReferenceGrantFrom) bool {
+			return r.watchesNamespace(string(from.Namespace))
+		}) {
+			continue
+		}
+
 		exists := false
 		for _, cluster := range typesenseClusters.Items {
 			if rg.Labels["app"] == fmt.Sprintf(ClusterAppLabel, cluster.Name) {
@@ -429,6 +445,11 @@ func (r *TypesenseClusterReconciler) deleteOrphanedReferenceGrants(ctx context.C
 	return nil
 }
 
+// watchesNamespace reports whether the operator can read namespace.
+func (r *TypesenseClusterReconciler) watchesNamespace(namespace string) bool {
+	return len(r.WatchNamespaces) == 0 || slices.Contains(r.WatchNamespaces, namespace)
+}
+
 func (r *TypesenseClusterReconciler) updateReferenceGrant(ctx context.Context, spec tsv1alpha1.HttpRouteSpec, ts *tsv1alpha1.TypesenseCluster) error {
 	exists := true
 	cre := false
@@ -436,6 +457,13 @@ func (r *TypesenseClusterReconciler) updateReferenceGrant(ctx context.Context, s
 
 	name := fmt.Sprintf(ClusterHttpRouteReferenceGrant, ts.Name, spec.Name)
 	namespace := string(*spec.ParentRef.Namespace)
+	if !r.watchesNamespace(namespace) {
+		if !*spec.ReferenceGrant {
+			return nil
+		}
+		return fmt.Errorf("failed to reconcile reference grant in gateway namespace %q: %w", namespace, errNamespaceNotWatched)
+	}
+
 	objectKey := client.ObjectKey{Namespace: namespace, Name: name}
 
 	var referenceGrant gatewayv1beta1.ReferenceGrant
